@@ -1,0 +1,136 @@
+# ────────────────────────────────────────────────────────────────────────────
+# Kubernetes manifest for the System Observer (ArgoCD-ready)
+# ────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: system-observer
+---
+# ── ConfigMap ──────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: system-observer-config
+  namespace: system-observer
+data:
+  OBS_CACHE_TTL_SECONDS: "300"
+  OBS_CACHE_MAX_REQUESTS: "10"
+  OBS_LOG_LEVEL: "info"
+  OBS_SERVER_HOST: "0.0.0.0"
+  OBS_SERVER_PORT: "8000"
+---
+# ── Secrets (example — use ExternalSecret / SOPS in production) ────────────
+apiVersion: v1
+kind: Secret
+metadata:
+  name: system-observer-secrets
+  namespace: system-observer
+type: Opaque
+stringData:
+  OBS_DATABASE_URL: "postgresql+asyncpg://observer:CHANGEME@timescaledb-svc:5432/system_observer"
+  OBS_REDIS_URL: "redis://redis-svc:6379/0"
+---
+# ── Deployment ──────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: system-observer
+  namespace: system-observer
+  labels:
+    app: system-observer
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: system-observer
+  template:
+    metadata:
+      labels:
+        app: system-observer
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: app
+          image: registry.example.com/system-observer:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: system-observer-config
+            - secretRef:
+                name: system-observer-secrets
+          resources:
+            requests:
+              cpu: "256m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+---
+# ── Service ────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: system-observer-svc
+  namespace: system-observer
+  labels:
+    app: system-observer
+spec:
+  type: ClusterIP
+  selector:
+    app: system-observer
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: 8000
+---
+# ── Horizontal Pod Autoscaler ──────────────────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: system-observer-hpa
+  namespace: system-observer
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: system-observer
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 75

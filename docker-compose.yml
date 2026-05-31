@@ -1,0 +1,59 @@
+version: "3.9"
+
+services:
+  # ── TimescaleDB ──────────────────────────────────────────────────────────
+  timescaledb:
+    image: timescaledev/timescaledb:latest-pg17
+    container_name: system-observer-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: observer
+      POSTGRES_PASSWORD: observer
+      POSTGRES_DB: system_observer
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U observer -d system_observer"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ── Redis ────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: system-observer-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ── Application ──────────────────────────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: system-observer-app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      OBS_DATABASE_URL: "postgresql+asyncpg://observer:observer@timescaledb:5432/system_observer"
+      OBS_REDIS_URL: "redis://redis:6379/0"
+      OBS_CACHE_TTL_SECONDS: "300"
+      OBS_CACHE_MAX_REQUESTS: "10"
+      OBS_LOG_LEVEL: "info"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  timescaledb_data:
